@@ -136,7 +136,7 @@ const OT_HOLIDAY_MULT = 2;               // ทำงานวันหยุด
 const RATE_NOTE = "อัตราตัวอย่าง โปรดตรวจปีปัจจุบัน";
 
 /* ===== db เป็น SSOT ===== */
-const APP_VER = "b45";   // บัมป์ทุกครั้งที่เผยแพร่ — ไว้เช็คว่าหน้าที่เปิดอยู่เป็นเวอร์ชันล่าสุดหรือยัง
+const APP_VER = "b46";   // บัมป์ทุกครั้งที่เผยแพร่ — ไว้เช็คว่าหน้าที่เปิดอยู่เป็นเวอร์ชันล่าสุดหรือยัง
 const DB_KEY = "albatrosERP.db.v6";
 const OFFDOW_FROM = "2026-09";   /* วันหยุดรายคน */
 /* คันฟิล์มเต็มคัน ตั้งแต่เดือนนี้: กองกลางได้ "เฉพาะค่าเคลือบ" ไม่บวก 1,300 ของฟิล์มอีก
@@ -2086,10 +2086,18 @@ function renderPayrolls(){
     + '<div class="kpi"><span class="lbl">ค่าคอมรวม</span><b>'+baht(sum("comm"))+'</b></div>'
     + '<div class="kpi"><span class="lbl">รวมก่อนหักเบิก</span><b>'+baht(sum("net")+sum("advance"))+'</b></div>'
     + '<div class="kpi"><span class="lbl">หักเบิกรวม</span><b>'+baht(sum("advance"))+'</b></div>'
-    + '<div class="kpi big-net"><span class="lbl">ยอดสุทธิจ่ายรวม</span><b>'+baht(sum("net"))+'</b></div></div>';
+    + '<div class="kpi big-net"><span class="lbl">ยอดสุทธิจ่ายรวม</span><b>'+baht(sum("net"))+'</b></div>'
+    + '<div class="kpi"><span class="lbl">โอนแล้ว</span><b>'+baht(Math.round(sumPaid))+'</b>'
+      + '<span class="sub">'+nPaid+'/'+lines.length+' คน</span></div>'
+    + '<div class="kpi'+(nPaid && nPaid<lines.length ? ' hot' : '')+'"><span class="lbl">ค้างโอน</span><b>'+baht(Math.round(sum("net")-sumPaid))+'</b>'
+      + '<span class="sub">'+(lines.length-nPaid)+' คน</span></div></div>';
+  const paidMap = payPaidMap(p);
+  const nPaid = lines.filter(l=>paidMap[l.staffId]).length;
+  const sumPaid = lines.filter(l=>paidMap[l.staffId]).reduce((t,l)=>t+(+l.net||0),0);
   const cols = [{t:"ชื่อ"},{t:"ฐาน",c:"num"},{t:"ค่าบ้าน",c:"num"},{t:"ค่าคอม",c:"num"},
                 {t:"OT ชม.",c:"num"},{t:"OT บาท",c:"num"},{t:"หัก ปกส.",c:"num"},
-                {t:"ก่อนหักเบิก",c:"num"},{t:"หักเบิก",c:"num"},{t:"สุทธิ",c:"num"},{c:"act"}];
+                {t:"ก่อนหักเบิก",c:"num"},{t:"หักเบิก",c:"num"},{t:"สุทธิ",c:"num"},
+                {t:"โอนแล้ว"},{c:"act"}];
   const rows = lines.map(l=>{
     const st = db.staff.find(x=>x.id===l.staffId);
     return [
@@ -2102,6 +2110,9 @@ function renderPayrolls(){
       baht(Math.round((+l.net||0) + (+l.advance||0))),   // ยอดที่ได้ถ้าไม่มีเบิก/ยืม
       baht(l.advance||0),
       "<b>"+baht(Math.round(l.net))+"</b>",
+      '<label class="lbl" style="white-space:nowrap"><input type="checkbox" onchange="payTick(\''+p+'\',\''+l.staffId+'\',this.checked)"'
+        + (paidMap[l.staffId] ? " checked" : "") + '> '
+        + (paidMap[l.staffId] ? '<span class="sub">'+thDate(paidMap[l.staffId])+'</span>' : '<span class="sub">ยัง</span>') + '</label>',
       closed ? lnk("พิมพ์สลิป","printSlip('"+rec.id+"','"+l.staffId+"')") : ""
     ];
   });
@@ -2982,6 +2993,31 @@ function mcTickMonth(period){
     + "แล้วค่อยติ๊กออกเฉพาะคนที่ลา",
     ()=>{ const n = mcFill(period); render();
           notify("ติ๊กให้แล้ว "+n+" ช่อง — ติ๊กออกเฉพาะคนที่ลาได้เลย"); }, "ติ๊กเลย");
+}
+/* ============================================================
+   ติ๊ก "โอนแล้ว" รายคนในงวดเงินเดือน (1 ธ.ค. 2569)
+   คุณโอโอนเงินเดือนทีละคน แล้วเดิมไม่มีที่จดว่าใครโอนไปแล้ว
+   เก็บที่ payroll record: rec.paid = { staffId: "YYYY-MM-DD" }
+   · payrolls อยู่ใน SB_TABLES แล้ว → ซิงค์ขึ้นคลาวด์เอง เปิดจากมือถือก็เห็น
+   · ติ๊กได้ทั้งงวดที่ยังไม่ปิดและงวดที่ปิดแล้ว (การโอนเกิดหลังปิดงวด)
+   · ไม่แตะ rec.lines ที่แช่แข็งไว้ — เป็นข้อมูลแยกกัน ตัวเลขงวดไม่เปลี่ยน
+   ============================================================ */
+function payPaidMap(period){
+  const rec = db.payrolls.find(x=>x.period===period);
+  return (rec && rec.paid) || {};
+}
+function payTick(period, staffId, on){
+  let rec = db.payrolls.find(x=>x.period===period);
+  if(!rec){   // งวดที่ยังไม่มี record (ยังไม่ปิดงวด) — สร้างเป็นร่างไว้เก็บสถานะโอน
+    rec = { id:uid(), period, closed:false, closedAt:null,
+            ssoRate:null, ssoCap:null, otMult:null, otHolidayMult:null, note:RATE_NOTE, lines:[] };
+    db.payrolls.unshift(rec);
+  }
+  rec.paid = rec.paid || {};
+  if(on) rec.paid[staffId] = todayStr(); else delete rec.paid[staffId];
+  save(); render();
+  notify(on ? "โอน "+staffName(staffId)+" แล้ว ("+thDate(todayStr())+")"
+            : "เอา "+staffName(staffId)+" ออกจากรายการโอนแล้ว");
 }
 </script>
 </body>
