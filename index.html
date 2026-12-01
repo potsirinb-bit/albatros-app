@@ -136,7 +136,7 @@ const OT_HOLIDAY_MULT = 2;               // ทำงานวันหยุด
 const RATE_NOTE = "อัตราตัวอย่าง โปรดตรวจปีปัจจุบัน";
 
 /* ===== db เป็น SSOT ===== */
-const APP_VER = "b43";   // บัมป์ทุกครั้งที่เผยแพร่ — ไว้เช็คว่าหน้าที่เปิดอยู่เป็นเวอร์ชันล่าสุดหรือยัง
+const APP_VER = "b45";   // บัมป์ทุกครั้งที่เผยแพร่ — ไว้เช็คว่าหน้าที่เปิดอยู่เป็นเวอร์ชันล่าสุดหรือยัง
 const DB_KEY = "albatrosERP.db.v6";
 const OFFDOW_FROM = "2026-09";   /* วันหยุดรายคน */
 /* คันฟิล์มเต็มคัน ตั้งแต่เดือนนี้: กองกลางได้ "เฉพาะค่าเคลือบ" ไม่บวก 1,300 ของฟิล์มอีก
@@ -943,7 +943,9 @@ function workHours(timeIn, timeOut){
 /* แยกชั่วโมง OT: วันธรรมดา = ส่วนเกิน 8 ชม. · วันหยุด = ทุกชั่วโมงที่ทำ
    ถ้ามี otManual (กรอกมือจากแท็บเช็คชื่อ Manual) ใช้ค่านั้นแทนการคำนวณจากเวลา */
 function otSplit(r){
-  if(r.otManual !== undefined && r.otManual !== "" && +r.otManual > 0)
+  // ใส่ตัวเลขไว้ = ใช้ตัวนั้นเสมอ · ใส่ 0 = "ไม่มี OT วันนี้" (ใช้ตัดกรณีกดเลิกงานช้าแต่ไม่ได้อยู่ทำจริง)
+  // ไม่ได้ใส่เลย (undefined/"") = คิดจากเวลาเข้า-ออกตามปกติ
+  if(r.otManual !== undefined && r.otManual !== "" && +r.otManual >= 0)
     return r.holiday ? { n:0, h:+r.otManual } : { n:+r.otManual, h:0 };
   const wh = workHours(r.timeIn, r.timeOut);
   if(!wh) return { n:0, h:0 };
@@ -1008,8 +1010,8 @@ function openAttForm(id){
     + fld("เวลาเข้า", '<input class="inp" type="time" id="f-in" value="'+esc(r?r.timeIn:"")+'">')
     + fld("เวลาออก", '<input class="inp" type="time" id="f-out" value="'+esc(r?r.timeOut:"")+'">')
     + fld("", '<label class="lbl"><input type="checkbox" id="f-holiday"'+(r&&r.holiday?" checked":"")+'> วันหยุด (ชั่วโมงทั้งหมดคิด OT ×'+db.settings.otHolidayMult+')</label>')
-    + fld("OT กรอกมือ (ชั่วโมง)", '<input class="inp" type="number" step="0.5" min="0" id="f-otm" placeholder="เว้นว่าง = คิดจากเวลาเข้า-ออก" value="'+(r&&+r.otManual>0?r.otManual:"")+'">'
-        + '<span class="sub">ใส่เลขที่นี่แล้วระบบจะใช้ตัวนี้แทนการคำนวณจากเวลา — ใช้ตอนอยากกำหนด OT เอง ทั้งที่วันนั้นมีเวลาเข้า-ออกอยู่แล้ว</span>')
+    + fld("OT กรอกมือ (ชั่วโมง)", '<input class="inp" type="number" step="0.5" min="0" id="f-otm" placeholder="เว้นว่าง = คิดจากเวลาเข้า-ออก" value="'+(r&&r.otManual!==undefined&&r.otManual!==""?r.otManual:"")+'">'
+        + '<span class="sub">ใส่เลข = ใช้ตัวนี้แทนการคำนวณจากเวลา · ใส่ <b>0</b> = <b>ไม่มี OT วันนี้</b> (กรณีกดเลิกงานช้าแต่ไม่ได้อยู่ทำจริง) · เว้นว่าง = คิดจากเวลาเข้า-ออก</span>')
     + mfoot("saveAtt", id));
 }
 function saveAtt(id){
@@ -1021,10 +1023,11 @@ function saveAtt(id){
   if(id){ const r = db.attendance.find(x=>x.id===id); if(r){
     if(r.staffId!==staffId) r.role = st ? st.role : "";   // เปลี่ยนคน = ตำแหน่งตามคนใหม่ (คนเดิมคง role ณ วันนั้น)
     r.staffId=staffId; r.date=date; r.timeIn=timeIn; r.timeOut=timeOut; r.holiday=holiday;
-    const om = +val("f-otm")||0; if(om>0) r.otManual = om; else delete r.otManual; } }
-  else { const om = +val("f-otm")||0;
+    const omRaw = val("f-otm").trim();
+    if(omRaw === "") delete r.otManual; else r.otManual = Math.max(0, +omRaw||0); } }
+  else { const omRaw = val("f-otm").trim();
     db.attendance.unshift(Object.assign({ id:uid(), staffId, date, timeIn, timeOut, holiday, role: st ? st.role : "" },
-      om>0 ? { otManual: om } : {})); }
+      omRaw === "" ? {} : { otManual: Math.max(0, +omRaw||0) })); }
   save(); closeModal(); render();
 }
 
@@ -1240,10 +1243,15 @@ function renderManualCheck(){
   h += '<div class="bar"><span class="lbl">เดือน</span>'
     + '<input class="inp" type="month" value="'+esc(p)+'" onchange="setMcMonth(this.value)">'
     + '<button class="btn" onclick="saveManualCheck(\''+p+'\')">💾 บันทึกทั้งเดือน</button>'
+    + '<button class="btn" onclick="mcTickMonth(\''+p+'\')">✅ ติ๊ก &quot;มา&quot; ทั้งเดือน</button>'
     + (lineRecsOf(p).length
        ? '<button class="btn ghost" onclick="clearLineMonth(\''+p+'\')">🧹 ล้างเช็คชื่อจากไลน์ ('+lineRecsOf(p).length+' แถว)</button>'
        : '')
-    + '<span class="sub">ติ๊ก = มา · คอลัมน์ "หยุด" = วันหยุดร้าน (OT ×'+db.settings.otHolidayMult+') — '
+    + (otAutoList(p).length
+       ? '<button class="btn ghost" onclick="openOtTrim(\''+p+'\')">⏱ ตัด OT ที่ระบบคิดเอง ('+otAutoList(p).length+' แถว)</button>'
+       : '')
+    + '<span class="sub"><b>ปุ่ม ✅ ติ๊ก "มา" ทั้งเดือน</b> = ลงให้ทุกคนทุกวันทำการในคราวเดียว (ข้ามวันหยุดประจำของแต่ละคน และวันที่ยังไม่มาถึง) แล้วค่อยติ๊กออกคนที่ลา · '
+    + 'ลงทีละวันกด <b>ทั้งแถว</b> ตรงเลขวันที่<br>ติ๊ก = มา · คอลัมน์ "หยุด" = วันหยุดร้าน (OT ×'+db.settings.otHolidayMult+') — '
     + '<b>วันอาทิตย์ติ๊กหยุดให้อัตโนมัติ</b> (แถวสีชมพู · เปิดพิเศษก็ติ๊กออกได้) · '
     + 'บร = หมวยไปบุรีรัมย์ · <b>ช่องขอบเหลือง = มีเวลาเข้า-ออก/OT อยู่ — ติ๊กออกได้ ระบบจะถามก่อนลบ</b><br>'
     + '<b>แถวเหลือง = วันหยุดทีมบุรีรัมย์ (พฤหัส)</b> — ช่อง "หยุด" คุมเฉพาะทีมโคราช คนที่หยุดวันอื่นระบบคิดให้เอง</span></div>';
@@ -1260,7 +1268,8 @@ function renderManualCheck(){
     const buriOff = p >= OFFDOW_FROM && staff.some(s=>offDowOf(s.id)===dowOf(d) && offDowOf(s.id)!==0);
     const rowStyle = sun ? ' style="background:var(--danger-soft)"'
                    : buriOff ? ' style="background:var(--new-soft)"' : '';
-    grid += '<tr'+rowStyle+'><td style="padding:6px 8px;white-space:nowrap">'+day+' <span class="sub">'+TH_DOW[dowOf(d)]+'</span></td>'
+    grid += '<tr'+rowStyle+'><td style="padding:6px 8px;white-space:nowrap">'+day+' <span class="sub">'+TH_DOW[dowOf(d)]+'</span>'
+      + ' <button class="lnk" style="font-size:10px" title="ติ๊ก &quot;มา&quot; ทุกคนในวันนี้" onclick="mcTickDay('+day+')">ทั้งแถว</button></td>'
       + staff.map(s=>{
           const r = recs[s.id];
           const locked = r && (r.timeIn || r.timeOut);
@@ -2893,6 +2902,86 @@ function doFilmFix(period){
   list.forEach(j=>{ const w = treeParseService(j.note); j.program = w.program; j.filmSet = w.filmSet; });
   save(); closeModal(); render();
   notify("ซ่อมชุดฟิล์มแล้ว " + list.length + " คัน — ค่าคอมคิดใหม่ให้อัตโนมัติ");
+}
+/* ============================================================
+   ตัด OT ที่ระบบคิดเองจากเวลาเข้า-ออก (1 ธ.ค. 2569)
+   เคสจริง: พนักงานเลิกงานก่อน 18:00 แต่ไปกดเลิกงานในไลน์ทีหลัง
+   → เวลาในระบบเลยยาวเกินจริง ระบบคิด OT ให้ทั้งที่ไม่ได้อยู่ทำ
+   ปุ่มนี้ตั้ง otManual = 0 ("ไม่มี OT") ให้ทุกแถวที่ OT โผล่มาเอง
+   เวลาเข้า-ออกเดิมไม่ถูกแตะ · ใครที่ทำ OT จริงค่อยใส่ชั่วโมงทับทีหลังได้
+   ============================================================ */
+function otAutoList(period){
+  return db.attendance.filter(a=>
+    monthOf(a.date)===period && a.timeIn && a.timeOut
+    && (a.otManual === undefined || a.otManual === "")   // ยังไม่เคยกำหนดเอง
+    && otHours(a) > 0);
+}
+function openOtTrim(period){
+  const list = otAutoList(period);
+  if(!list.length){ notify("เดือนนี้ไม่มี OT ที่ระบบคิดเอง"); return; }
+  const byName = {}; let hrs = 0;
+  list.forEach(a=>{ const n = staffName(a.staffId); const o = otHours(a);
+    byName[n] = (byName[n]||0) + o; hrs += o; });
+  const rows = Object.keys(byName).sort((a,b)=>byName[b]-byName[a])
+    .map(n=>[esc(n), byName[n].toFixed(1)+" ชม."]);
+  openModal("ตัด OT ที่ระบบคิดเอง — " + beMonth(period),
+    '<div class="note">แถวที่ได้ OT เพราะ<b>เวลาเลิกงานในระบบยาวเกินจริง</b> (กดเลิกงานในไลน์ทีหลัง)<br>'
+    + 'ตัดแล้ว <b>เวลาเข้า-ออกยังอยู่ครบ</b> ไม่ถูกลบ · ใครทำ OT จริงค่อยไปใส่ชั่วโมงทับได้ที่แท็บลงเวลา → แก้</div>'
+    + '<div class="kpis"><div class="kpi"><span class="lbl">แถวที่จะตัด</span><b>'+list.length+'</b></div>'
+    + '<div class="kpi hot"><span class="lbl">OT ที่จะหายไป</span><b>'+hrs.toFixed(1)+' ชม.</b></div></div>'
+    + tbl([{t:"พนักงาน"},{t:"OT ที่ตัด",c:"num"}], rows)
+    + '<div class="mfoot"><button class="btn ghost" onclick="closeModal()">ยกเลิก</button>'
+    + '<button class="btn" onclick="doOtTrim(\''+period+'\')">ตัดทั้งหมด</button></div>');
+}
+function doOtTrim(period){
+  const list = otAutoList(period);
+  list.forEach(a=>{ a.otManual = 0; });
+  save(); closeModal(); render();
+  notify("ตัด OT แล้ว " + list.length + " แถว — เวลาเข้า-ออกยังอยู่ครบ");
+}
+/* ============================================================
+   ติ๊ก "มา" ทีละแถว / ทั้งเดือน (1 ธ.ค. 2569 — คุณโอลงเช็คชื่อเอง)
+   กติกา: ข้ามคนที่วันนั้นเป็นวันหยุดประจำของเขา (โคราช=อา · บุรีรัมย์=พฤ)
+          ข้ามวันในอนาคต · แถวที่มีอยู่แล้วไม่แตะ (เวลาเข้า-ออก/OT/บร ไม่หาย)
+   คนที่มาทำงานในวันหยุดตัวเอง ติ๊กเองรายช่องเหมือนเดิม (ได้ OT วันหยุด)
+   ============================================================ */
+function mcPending(period){        // ช่องที่ยังว่างและควรติ๊ก — ใช้ทั้งนับและลงจริง
+  const staff = mcStaff(), today = todayStr(), out = [];
+  (Array.isArray(period) ? period : calDates(period)).forEach(d=>{
+    if(d > today) return;                                   // ยังไม่ถึงวันนั้น
+    staff.forEach(s=>{
+      if(staffHoliday(s.id, d)) return;                     // วันหยุดประจำของคนนี้
+      if(db.attendance.some(a=>a.date===d && a.staffId===s.id)) return;
+      out.push({ d:d, s:s });
+    });
+  });
+  return out;
+}
+function mcFill(period){
+  const list = mcPending(period);
+  list.forEach(x=>{
+    db.attendance.unshift({ id:uid(), staffId:x.s.id, date:x.d, timeIn:"", timeOut:"",
+      role:x.s.role, holiday:false, branch:"" });
+  });
+  if(list.length) save();
+  return list.length;
+}
+function mcTickDay(day){
+  const n = mcFill([ mcDate(day) ]);
+  render();
+  notify(n ? "ติ๊กวันที่ "+day+" ให้ "+n+" คน" : "วันที่ "+day+" ติ๊กครบอยู่แล้ว (หรือเป็นวันหยุด/วันในอนาคต)");
+}
+function mcTickMonth(period){
+  const list = mcPending(period);
+  if(!list.length){ notify("เดือนนี้ติ๊กครบอยู่แล้ว"); return; }
+  const days = {}; list.forEach(x=>{ days[x.d] = 1; });
+  appConfirm('ติ๊ก "มา" เพิ่ม '+list.length+" ช่อง ใน "+Object.keys(days).length+" วัน\n\n"
+    + "· ข้ามวันหยุดประจำของแต่ละคน (โคราช=อาทิตย์ · บุรีรัมย์=พฤหัส)\n"
+    + "· ข้ามวันที่ยังไม่มาถึง\n"
+    + "· ช่องที่ติ๊กไว้แล้วไม่ถูกแตะ เวลาเข้า-ออก/OT ยังอยู่ครบ\n\n"
+    + "แล้วค่อยติ๊กออกเฉพาะคนที่ลา",
+    ()=>{ const n = mcFill(period); render();
+          notify("ติ๊กให้แล้ว "+n+" ช่อง — ติ๊กออกเฉพาะคนที่ลาได้เลย"); }, "ติ๊กเลย");
 }
 </script>
 </body>
