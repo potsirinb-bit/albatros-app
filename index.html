@@ -136,7 +136,7 @@ const OT_HOLIDAY_MULT = 2;               // ทำงานวันหยุด
 const RATE_NOTE = "อัตราตัวอย่าง โปรดตรวจปีปัจจุบัน";
 
 /* ===== db เป็น SSOT ===== */
-const APP_VER = "b41";   // บัมป์ทุกครั้งที่เผยแพร่ — ไว้เช็คว่าหน้าที่เปิดอยู่เป็นเวอร์ชันล่าสุดหรือยัง
+const APP_VER = "b42";   // บัมป์ทุกครั้งที่เผยแพร่ — ไว้เช็คว่าหน้าที่เปิดอยู่เป็นเวอร์ชันล่าสุดหรือยัง
 const DB_KEY = "albatrosERP.db.v6";
 const OFFDOW_FROM = "2026-09";   /* วันหยุดรายคน */
 /* คันฟิล์มเต็มคัน ตั้งแต่เดือนนี้: กองกลางได้ "เฉพาะค่าเคลือบ" ไม่บวก 1,300 ของฟิล์มอีก
@@ -184,7 +184,7 @@ function persistWrite(){
 function syncStatusText(){
   let t = "เครื่องนี้ ✓" + (lastLocalSave ? " "+lastLocalSave : "");
   if(!cloudOn) return t;
-  if(!sbSession) return t + " · cloud: ยังไม่ล็อกอิน";
+  if(!sbSession && !ERP_TOKEN) return t + " · cloud: ยังไม่ล็อกอิน";
   return t + " · cloud " + (lastCloudOk ? "✓ "+lastCloudOk : "รอส่ง…");
 }
 
@@ -197,6 +197,20 @@ function syncStatusText(){
    - เปิดจากหน้า artifact (CSP บล็อกเน็ต) → ตกโหมดออฟไลน์อัตโนมัติ ไม่พัง
    ============================================================ */
 const SB_TABLES = ["staff","attendance","jobs","advances","payrolls","leaves","hrdocs","money"];
+/* โหมดลิงก์ส่วนตัว (คุณโอ 1 ธ.ค. 2569: "ผมจำรหัสไม่ได้" ครั้งที่ 3)
+   เปิดด้วย ?t=<token เดียวกับหน้าอนุมัติเบิกเงิน> → ข้ามหน้าล็อกอิน คุยกับ cloud ผ่าน RPC erp_*
+   ล็อกอินอีเมล+รหัสยังใช้ได้เหมือนเดิม (ไม่มี ?t= ก็เด้งหน้าล็อกอินตามปกติ) */
+const ERP_TOKEN = (new URLSearchParams(location.search).get("t") || "").trim();
+async function erpRpc(fn, args){
+  const r = await fetch(SUPABASE_URL + "/rest/v1/rpc/" + fn, {
+    method:"POST",
+    headers:{ "Content-Type":"application/json", "apikey":SUPABASE_KEY, "Authorization":"Bearer "+SUPABASE_KEY },
+    body: JSON.stringify(Object.assign({ p_t: ERP_TOKEN }, args||{})) });
+  if(!r.ok) throw new Error("เซิร์ฟเวอร์ตอบ "+r.status);
+  const j = await r.json();
+  if(!j || !j.ok) throw new Error(j && j.error==="not_owner" ? "ลิงก์ไม่ถูกต้องหรือถูกเปลี่ยนแล้ว" : "ทำรายการไม่สำเร็จ");
+  return j;
+}
 const SB_SESS_KEY = "albatrosERP.session";
 const cloudOn = !!(SUPABASE_URL && SUPABASE_KEY);
 let cloudStatus = cloudOn ? "login" : "off";   // off | login | sync | ok | err | offline
@@ -207,15 +221,15 @@ let __snap = null;         // {table:{id:jsonString}} สภาพล่าส�
 let __pushTimer = null, __pushing = false, __pushAgain = false;
 
 function cloudChip(){
-  const map = { off:["", ""], login:["ยังไม่ล็อกอิน cloud — กดที่นี่","c-ใหม่"], sync:["กำลังซิงค์…","c-ใหม่"],
-                ok:["cloud ซิงค์แล้ว ✓","c-เสร็จ"], err:["cloud ผิดพลาด — กดซิงค์ใหม่","c-เกิน"],
+  const map = { off:["", ""], login:[ERP_TOKEN?"กำลังเข้าด้วยลิงก์ส่วนตัว…":"ยังไม่ล็อกอิน cloud — กดที่นี่","c-ใหม่"], sync:["กำลังซิงค์…","c-ใหม่"],
+                ok:[ERP_TOKEN?"ลิงก์ส่วนตัว · cloud ซิงค์แล้ว ✓":"cloud ซิงค์แล้ว ✓","c-เสร็จ"], err:["cloud ผิดพลาด — กดซิงค์ใหม่","c-เกิน"],
                 offline:["โหมดออฟไลน์","c-ปิด"] };
   const m = map[cloudStatus] || ["",""];
   if(!m[0]) return "";
   return '<div style="padding:0 10px 10px"><span class="chip '+m[1]+'" style="cursor:pointer" onclick="cloudChipClick()">'+m[0]+'</span></div>';
 }
 function cloudChipClick(){
-  if(cloudStatus==="login") openCloudLogin();
+  if(cloudStatus==="login" && !ERP_TOKEN) openCloudLogin();
   else if(cloudStatus==="err" || cloudStatus==="ok") cloudPull(true);
 }
 function setCloud(st, msg){ cloudStatus = st; cloudMsg = msg||""; const el=document.getElementById("app"); if(el) render(); }
@@ -277,6 +291,10 @@ function snapFrom(d){
   return s;
 }
 async function sbUpsert(t, rows){
+  if(ERP_TOKEN){
+    for(let i=0;i<rows.length;i+=200) await erpRpc("erp_push", { p_table:t, p_rows: rows.slice(i,i+200) });
+    return;
+  }
   for(let i=0;i<rows.length;i+=200){
     const res = await sbReq("/rest/v1/"+t, { method:"POST",
       headers:{ "Prefer":"resolution=merge-duplicates,return=minimal" },
@@ -285,6 +303,10 @@ async function sbUpsert(t, rows){
   }
 }
 async function sbDeleteIds(t, ids){
+  if(ERP_TOKEN){
+    for(let i=0;i<ids.length;i+=100) await erpRpc("erp_delete", { p_table:t, p_ids: ids.slice(i,i+100) });
+    return;
+  }
   for(let i=0;i<ids.length;i+=100){
     const list = ids.slice(i,i+100).map(x=>'"'+x+'"').join(",");
     const res = await sbReq("/rest/v1/"+t+"?id=in.("+list+")", { method:"DELETE", headers:{ "Prefer":"return=minimal" } });
@@ -292,6 +314,7 @@ async function sbDeleteIds(t, ids){
   }
 }
 async function sbSaveSettings(){
+  if(ERP_TOKEN){ await erpRpc("erp_settings", { p_data: db.settings }); return; }
   const res = await sbReq("/rest/v1/app_settings", { method:"POST",
     headers:{ "Prefer":"resolution=merge-duplicates,return=minimal" },
     body: JSON.stringify([{ id:"main", data: db.settings }]) });
@@ -300,13 +323,19 @@ async function sbSaveSettings(){
 
 /* ดึงทั้งหมดจาก cloud → ใช้เป็นความจริง (cloud ว่าง+เครื่องมีของ → ถามอัปโหลดครั้งแรก) */
 async function cloudPull(manual){
-  if(!cloudOn || !sbSession) return;
+  if(!cloudOn || (!sbSession && !ERP_TOKEN)) return;
   setCloud("sync");
   try{
-    const cloud = {};
-    for(const t of SB_TABLES) cloud[t] = await sbFetchTable(t);
-    const setRes = await sbReq("/rest/v1/app_settings?id=eq.main&select=data");
-    const setRows = setRes.ok ? await setRes.json() : [];
+    const cloud = {}; let setRows = [];
+    if(ERP_TOKEN){
+      const j = await erpRpc("erp_pull", {});
+      SB_TABLES.forEach(t=>{ cloud[t] = (j.data[t]||[]).map(d=>({ id:d.id, data:d })); });
+      if(j.settings) setRows = [{ data: j.settings }];
+    } else {
+      for(const t of SB_TABLES) cloud[t] = await sbFetchTable(t);
+      const setRes = await sbReq("/rest/v1/app_settings?id=eq.main&select=data");
+      setRows = setRes.ok ? await setRes.json() : [];
+    }
     const total = SB_TABLES.reduce((n,t)=>n+cloud[t].length,0);
     const localTotal = SB_TABLES.reduce((n,t)=>n+(db[t]||[]).length,0);
     if(total===0 && localTotal>0){
@@ -344,13 +373,13 @@ async function cloudPushAll(){
 }
 /* ส่งเฉพาะส่วนต่างหลัง save() — debounce + กันซ้อน */
 function cloudSchedulePush(){
-  if(!cloudOn || !sbSession || !__snap) return;
+  if(!cloudOn || (!sbSession && !ERP_TOKEN) || !__snap) return;
   clearTimeout(__pushTimer);
   __pushTimer = setTimeout(cloudPushDiff, 800);
 }
 async function cloudPushDiff(){
   __pushTimer = null;   // ตัวจับเวลา debounce ทำงานแล้ว — ล้างไว้ให้เช็คสถานะ "มีของค้างส่ง" ได้ถูก
-  if(!cloudOn || !sbSession || !__snap) return;
+  if(!cloudOn || (!sbSession && !ERP_TOKEN) || !__snap) return;
   if(__pushing){ __pushAgain = true; return; }
   __pushing = true;
   try{
@@ -401,7 +430,7 @@ async function doCloudLogin(){
 async function cloudBoot(){
   if(!cloudOn) return;
   try{
-    if(sbSession){ await cloudPull(false); }
+    if(ERP_TOKEN || sbSession){ await cloudPull(false); }
     else { setCloud("login"); openCloudLogin(); }
   }catch(e){ setCloud("offline"); }
 }
@@ -1433,10 +1462,14 @@ async function saveVerifyJobs(p){
   try{
     if(!__snap) await cloudPushAll();
     else await cloudPushDiff();
-    const res = await sbReq("/rest/v1/jobs?select=id&"+encodeURIComponent("data->>date")+"=like."+p+"*",
-      { headers:{ "Range":"0-0", "Range-Unit":"items", "Prefer":"count=exact" } });
-    const cr = res.headers.get("content-range") || "";
-    const total = +(cr.split("/")[1]) || 0;
+    let total;
+    if(ERP_TOKEN){ total = +(await erpRpc("erp_count_jobs", { p_month:p })).n || 0; }
+    else {
+      const res = await sbReq("/rest/v1/jobs?select=id&"+encodeURIComponent("data->>date")+"=like."+p+"*",
+        { headers:{ "Range":"0-0", "Range-Unit":"items", "Prefer":"count=exact" } });
+      const cr = res.headers.get("content-range") || "";
+      total = +(cr.split("/")[1]) || 0;
+    }
     if(total === localN)
       notify("✅ ยืนยันจาก cloud จริง: งานเดือน "+beMonth(p)+" มี "+total+" ใบ ตรงกับหน้าจอเป๊ะ — บันทึกถาวรแล้ว");
     else
@@ -2313,9 +2346,10 @@ async function viewAdvSlip(id){
   // สลิปที่โอนจากมือถือเก็บตาราง adv_slips แยก — โหลดทีละใบ ไม่ถ่วงก้อนข้อมูลหลัก
   openModal(title, '<div class="sub" id="sl-box">กำลังโหลดสลิป…</div>');
   try{
-    const res = await sbReq("/rest/v1/adv_slips?id=eq."+encodeURIComponent(a.slip_id)+"&select=data");
-    if(!res.ok) throw new Error("โหลดไม่ได้ ("+res.status+")");
-    const rows = await res.json();
+    let rows;
+    if(ERP_TOKEN){ const j = await erpRpc("erp_blob", { p_kind:"slip", p_id:a.slip_id }); rows = j.data ? [{data:j.data}] : []; }
+    else { const res = await sbReq("/rest/v1/adv_slips?id=eq."+encodeURIComponent(a.slip_id)+"&select=data");
+           if(!res.ok) throw new Error("โหลดไม่ได้ ("+res.status+")"); rows = await res.json(); }
     const el = document.getElementById("sl-box"); if(!el) return;
     el.outerHTML = rows.length
       ? '<img src="'+rows[0].data+'" style="width:100%;border-radius:8px">'
@@ -2687,9 +2721,10 @@ async function viewCheckinPhoto(pid, title){
   }
   openModal(title, '<div class="sub" id="ph-box">กำลังโหลดรูป…</div>');
   try{
-    const res = await sbReq("/rest/v1/checkin_photos?id=eq."+encodeURIComponent(pid)+"&select=data");
-    if(!res.ok) throw new Error("โหลดไม่ได้ ("+res.status+")");
-    const rows = await res.json();
+    let rows;
+    if(ERP_TOKEN){ const j = await erpRpc("erp_blob", { p_kind:"checkin", p_id:pid }); rows = j.data ? [{data:j.data}] : []; }
+    else { const res = await sbReq("/rest/v1/checkin_photos?id=eq."+encodeURIComponent(pid)+"&select=data");
+           if(!res.ok) throw new Error("โหลดไม่ได้ ("+res.status+")"); rows = await res.json(); }
     const el = document.getElementById("ph-box"); if(!el) return;
     el.outerHTML = rows.length
       ? '<img src="'+rows[0].data+'" style="width:100%;border-radius:8px">'
@@ -2702,9 +2737,10 @@ async function viewCheckinPhoto(pid, title){
 async function openLineBind(){
   openModal("ผูกไลน์พนักงาน", '<div class="note">พนักงานพิมพ์ <b>ผูกไลน์</b> ในแชทไลน์ร้าน → พิมพ์ <b>ผูก ชื่อตัวเอง</b> → ได้ลิงก์ส่วนตัว (ลงเวลา · เบิกเงิน · สลิป)</div><div id="lb-box" class="sub">กำลังโหลด…</div>');
   try{
-    const res = await sbReq("/rest/v1/emp_keys?select=staff_id,name,created_at&order=name");
-    if(!res.ok) throw new Error("อ่านไม่ได้ ("+res.status+")");
-    const keys = await res.json();
+    let keys;
+    if(ERP_TOKEN){ keys = (await erpRpc("erp_binds", {})).rows || []; }
+    else { const res = await sbReq("/rest/v1/emp_keys?select=staff_id,name,created_at&order=name");
+           if(!res.ok) throw new Error("อ่านไม่ได้ ("+res.status+")"); keys = await res.json(); }
     const bound = {}; keys.forEach(k=>{ bound[k.staff_id]=k; });
     const rows = db.staff.filter(s=>s.status!=="inactive").map(s=>{
       const b = bound[s.id];
@@ -2723,8 +2759,9 @@ async function openLineBind(){
 function resetLineBind(staffId, name){
   appConfirm("รีเซ็ตกุญแจไลน์ของ "+name+" ?\nลิงก์เดิมจะใช้ไม่ได้ทันที และต้องพิมพ์ ผูกไลน์ ใหม่", async ()=>{
     try{
-      const res = await sbReq("/rest/v1/emp_keys?staff_id=eq."+encodeURIComponent(staffId), { method:"DELETE" });
-      if(!res.ok) throw new Error("ลบไม่สำเร็จ ("+res.status+")");
+      if(ERP_TOKEN){ await erpRpc("erp_unbind", { p_staff:staffId }); }
+      else { const res = await sbReq("/rest/v1/emp_keys?staff_id=eq."+encodeURIComponent(staffId), { method:"DELETE" });
+             if(!res.ok) throw new Error("ลบไม่สำเร็จ ("+res.status+")"); }
       notify("รีเซ็ตแล้ว — "+name+" พิมพ์ ผูกไลน์ ใหม่ได้เลย");
       openLineBind();
     }catch(e){ notify("รีเซ็ตไม่สำเร็จ: "+(e.message||e)); }
